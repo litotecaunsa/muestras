@@ -89,13 +89,14 @@ st.title("💎 Litoteca UNSA")
 # --------------------------------
 @st.cache_data(ttl=600)
 def load_data():
-    scope = [
-        "https://spreadsheets.google.com/feeds",
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
         "https://www.googleapis.com/auth/drive"
     ]
     
     creds_dict = st.secrets["gcp_service_account"]
-    creds = ServiceAccountCredentials.from_json_keyfile_dict(creds_dict, scope)
+    # Usamos Credentials.from_service_account_info en lugar de ServiceAccountCredentials
+    creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
     client = gspread.authorize(creds)
     
     sheet = client.open("db_litoteca_unsa").worksheet("MUESTRAS")
