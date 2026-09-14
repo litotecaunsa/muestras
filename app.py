@@ -1179,7 +1179,7 @@ st.sidebar.markdown("---")
 st.sidebar.markdown(
     """
     <div style="text-align: center; color: gray; font-size: 0.85rem; line-height: 1.5;">
-        <span style="font-size: 0.8rem; color: #888888;">Versión 1.1.0 (2026)</span><br>
+        <span style="font-size: 0.8rem; color: #888888;">Versión 1.2.0 (2026)</span><br>
         <div style="margin-top: 5px; margin-bottom: 5px;">
             <b>© 2026 Litoteca Digital</b>
         </div>
