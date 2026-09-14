@@ -192,6 +192,31 @@ df["img_app"] = df["img_original"].apply(optimizar_url_cloudinary)
 # 3. PASO EXTRA DE SEGURIDAD: Forzamos a que si img_app es un string vacío o nulo de pandas, sea un None de Python puro
 df["img_app"] = df["img_app"].where(df["img_app"].notna(), None)
 
+# ✅ Control y Saneamiento de campos de texto (reemplazar vacíos y espacios por None)
+def limpiar_texto_campo(val):
+    """Devuelve None si el valor es nulo, vacío, espacios o palabra clave de vacío."""
+    if pd.isna(val) or val is None:
+        return None
+    s = str(val).strip()
+    if s.lower() in ["", "nan", "none", "null", "<na>"]:
+        return None
+    return s
+
+def obtener_opciones_unicas(serie):
+    """Devuelve una lista ordenada de valores únicos válidos (excluyendo vacíos y nulos)."""
+    if serie is None or serie.empty:
+        return []
+    valores = [
+        str(v).strip() for v in serie.dropna().unique()
+        if v is not None and str(v).strip().lower() not in ["", "nan", "none", "null", "<na>"]
+    ]
+    return sorted(list(set(valores)))
+
+# Aplicar saneamiento a columnas clave para eliminar espacios y cadenas vacías de la base
+for col_texto in ["tipo", "subtipo", "roca", "color", "fullname"]:
+    if col_texto in df.columns:
+        df[col_texto] = df[col_texto].apply(limpiar_texto_campo)
+
 
 
 # --------------------------------
@@ -279,11 +304,11 @@ if st.session_state.mapa_punto:
         )
             
         # Info Básica: Un dato abajo del otro sin columnas
-        st.sidebar.write(f"**Tipo:** {fila.get('tipo','')}")
-        st.sidebar.write(f"**Subtipo:** {fila.get('subtipo','')}")
-        st.sidebar.write(f"**Roca:** {fila.get('roca','')}")
-        st.sidebar.write(f"**Color:** {fila.get('color','')}")
-        st.sidebar.write(f"**Observaciones:** {fila.get('observaciones','')}")
+        st.sidebar.write(f"**Tipo:** {fila.get('tipo') or '—'}")
+        st.sidebar.write(f"**Subtipo:** {fila.get('subtipo') or '—'}")
+        st.sidebar.write(f"**Roca:** {fila.get('roca') or '—'}")
+        st.sidebar.write(f"**Color:** {fila.get('color') or '—'}")
+        st.sidebar.write(f"**Observaciones:** {fila.get('observaciones') or 'Sin observaciones particulares.'}")
 
         # Detalle Sedimentaria
         if fila.get("tipo") == "Sedimentaria":
@@ -314,19 +339,12 @@ if st.session_state.mapa_punto:
 import io
 import os
 import requests
+from PIL import Image as PILImage
 from reportlab.lib.pagesizes import letter
 from reportlab.lib import colors
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image as RLImage
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import inch
-
-
-from reportlab.platypus import Paragraph
-from reportlab.lib.styles import getSampleStyleSheet
-
-from reportlab.platypus import Paragraph
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib import colors
 
 def agregar_pie_pagina(canvas, doc):
     canvas.saveState()
@@ -354,7 +372,6 @@ def agregar_pie_pagina(canvas, doc):
         leading=12
     )
 
-    
     texto_pie = """
     Escuela de Geología, Facultad de Ciencias Naturales, UNSa &nbsp;|&nbsp;
     ✉ litoteca2023@gmail.com &nbsp;|&nbsp;
@@ -363,7 +380,6 @@ def agregar_pie_pagina(canvas, doc):
     </link>
     """
 
-
     p = Paragraph(texto_pie, style_pie)
 
     # ✅ centrado real horizontal
@@ -371,10 +387,31 @@ def agregar_pie_pagina(canvas, doc):
     p.drawOn(canvas, (width - p_width) / 2, 22)
 
     canvas.restoreState()
-    
 
+
+@st.cache_data(show_spinner=False, ttl=86400)
+def descargar_imagen_bytes(url_foto):
+    """Descarga los bytes de una imagen remota y los mantiene en caché por 24 horas."""
+    if not url_foto or not isinstance(url_foto, str) or not url_foto.startswith("http"):
+        return None
+    try:
+        # Optimización Cloudinary para versión liviana en PDF (1000px max)
+        url_opt = url_foto
+        if "cloudinary.com" in url_opt and "/image/upload/" in url_opt:
+            url_opt = url_opt.replace("/image/upload/", "/image/upload/f_auto,q_auto,w_1000/")
+        respuesta = requests.get(url_opt, timeout=8)
+        if respuesta.status_code == 200:
+            return respuesta.content
+    except Exception:
+        pass
+    return None
+
+
+@st.cache_data(show_spinner=False, ttl=3600)
 def generar_pdf_ficha(row):
-    """Genera un archivo PDF con el diseño institucional y la foto de la muestra."""
+    """Genera un archivo PDF con el diseño institucional y la foto de la muestra (retorna bytes cacheados)."""
+    if hasattr(row, 'to_dict'):
+        row = row.to_dict()
     buffer = io.BytesIO()
     
     # 1. Configuración del documento (Márgenes de 1.5 cm)
@@ -541,21 +578,12 @@ def generar_pdf_ficha(row):
     if isinstance(row.get("img_original"), str) and row["img_original"].startswith("http"):
         try:
             url_foto = row["img_original"]
+            content_bytes = descargar_imagen_bytes(url_foto)
             
-            # 🚀 TRUCO DE CLOUDINARY CORREGIDO: Usamos url_foto correctamente
-            if "cloudinary.com" in url_foto and "/image/upload/" in url_foto:
-                # Le pedimos a Cloudinary: calidad automática (q_auto), formato óptimo (f_auto)
-                # y un ancho máximo de 1000 píxeles (w_1000).
-                url_foto = url_foto.replace("/image/upload/", "/image/upload/f_auto,q_auto,w_1000/")
-            
-            # Descargamos la versión súper liviana
-            respuesta = requests.get(url_foto, timeout=10)
-            
-            if respuesta.status_code == 200:
-                imagen_bytes = io.BytesIO(respuesta.content)
+            if content_bytes:
+                imagen_bytes = io.BytesIO(content_bytes)
                 
                 # Leemos dimensiones con PIL para respetar el aspect ratio original
-                from PIL import Image as PILImage
                 con_pil = PILImage.open(imagen_bytes)
                 ancho_orig, alto_orig = con_pil.size
                 
@@ -574,8 +602,7 @@ def generar_pdf_ficha(row):
     
     # Construir PDF
     doc.build(story, onFirstPage=agregar_pie_pagina, onLaterPages=agregar_pie_pagina)
-    buffer.seek(0)
-    return buffer
+    return buffer.getvalue()
 
 
 
@@ -619,14 +646,15 @@ def renderizar_muestra_catalogo(row, context="catalogo"):
         # 🗂️ Ficha de Datos Básicos en columnas limpias
         c1, c2, c3 = st.columns(3)
         with c1:
-            st.markdown(f"**📁 Tipo:**\n{row.get('tipo','—')}")
-            st.markdown(f"**🎨 Color:**\n{row.get('color','—')}")
+            st.markdown(f"**📁 Tipo:**\n{row.get('tipo') or '—'}")
+            st.markdown(f"**🎨 Color:**\n{row.get('color') or '—'}")
         with c2:
-            st.markdown(f"**🌿 Subtipo:**\n{row.get('subtipo','—')}")
+            st.markdown(f"**🌿 Subtipo:**\n{row.get('subtipo') or '—'}")
         with c3:
-            st.markdown(f"**💎 Roca:**\n`{row.get('roca','—')}`")
+            roca_val = row.get('roca')
+            st.markdown(f"**💎 Roca:**\n`{roca_val}`" if roca_val else "**💎 Roca:**\n—")
             
-        st.markdown(f"**📝 Observaciones:**\n*{row.get('observaciones','Sin observaciones particulares.')}*")
+        st.markdown(f"**📝 Observaciones:**\n*{row.get('observaciones') or 'Sin observaciones particulares.'}*")
 
         # 🔬 Características Sedimentarias Avanzadas (Diseño Ficha Premium)
         if row.get("tipo") == "Sedimentaria":
@@ -757,21 +785,32 @@ def renderizar_muestra_catalogo(row, context="catalogo"):
         """
         components.html(iframe_html, height=510)
 
-    # 2. El botón de Descarga de Ficha técnica pasa al fondo absoluto ocupando todo el ancho horizontal
+    # 2. El botón de Descarga de Ficha técnica (Generación On-Demand para no bloquear el catálogo)
     st.write("---")
-    with st.spinner("Generando ficha técnica en PDF..."):
+    key_pdf_listo = f"pdf_listo_{context}_{current_code}"
+    
+    if st.session_state.get(key_pdf_listo, False):
         try:
-            pdf_datos = generar_pdf_ficha(row)
+            with st.spinner(f"Compilando ficha técnica de la muestra {current_code}..."):
+                pdf_datos = generar_pdf_ficha(row.to_dict())
             st.download_button(
-                label=f"📄 Descargar Ficha Técnica (Muestra {row['samplebox']})",
+                label=f"⬇️ Descargar Ficha Técnica Lista (Muestra {current_code})",
                 data=pdf_datos,
-                file_name=f"Ficha_{row['samplebox']}.pdf",
+                file_name=f"Ficha_{current_code}.pdf",
                 mime="application/pdf",
-                key=f"download_{context}_{row['samplebox']}",
+                key=f"download_{context}_{current_code}",
                 use_container_width=True  # 👈 Ocupa el 100% del ancho de la app
             )
         except Exception as error_pdf:
             st.error(f"Error al compilar el PDF de la muestra: {error_pdf}")
+    else:
+        if st.button(
+            label=f"📄 Generar Ficha Técnica en PDF (Muestra {current_code})",
+            key=f"btn_prep_pdf_{context}_{current_code}",
+            use_container_width=True
+        ):
+            st.session_state[key_pdf_listo] = True
+            st.rerun()
 
 
 # --------------------------------
@@ -845,7 +884,7 @@ if vista == "🔎 Catálogo":
 
         # 1. Filtro por Tipo (ahora dinámico según los filtros anteriores)
         with col_f1:
-            tipos_disponibles = sorted(df_filtrado["tipo"].dropna().unique())
+            tipos_disponibles = obtener_opciones_unicas(df_filtrado["tipo"])
             tipo_sel = st.selectbox("1. Filtrar por Tipo", ["Todos"] + tipos_disponibles)
 
         if tipo_sel != "Todos":
@@ -853,7 +892,7 @@ if vista == "🔎 Catálogo":
 
         # 2. Filtro por Subtipo
         with col_f2:
-            subtipos_disponibles = sorted(df_filtrado["subtipo"].dropna().unique())
+            subtipos_disponibles = obtener_opciones_unicas(df_filtrado["subtipo"])
             subtipo_sel = st.selectbox("2. Filtrar por Subtipo", ["Todos"] + subtipos_disponibles)
 
         if subtipo_sel != "Todos":
@@ -861,7 +900,7 @@ if vista == "🔎 Catálogo":
 
         # 3. Filtro por Roca
         with col_f3:
-            rocas_disponibles = sorted(df_filtrado["roca"].dropna().unique())
+            rocas_disponibles = obtener_opciones_unicas(df_filtrado["roca"])
             roca_sel = st.selectbox("3. Filtrar por Roca", ["Todos"] + rocas_disponibles)
 
         if roca_sel != "Todos":
@@ -876,20 +915,69 @@ if vista == "🔎 Catálogo":
 
         if ha_filtrado:
             total_resultados = len(df_filtrado)
-            st.write(f"🔎 Resultados encontrados: **{total_resultados}**")
 
             if total_resultados == 0:
                 st.info("🥪 No se encontraron muestras que coincidan con la combinación de filtros seleccionada.")
             else:
-                # Límite de cortesía por rendimiento
-                MAX_MUESTRAS_CATALOGO = 20 
-                if total_resultados > MAX_MUESTRAS_CATALOGO:
-                    st.warning(f"Mostrando las primeras {MAX_MUESTRAS_CATALOGO} muestras. Refina los filtros para acotar la búsqueda.")
-                    df_filtrado = df_filtrado.head(MAX_MUESTRAS_CATALOGO)
+                # 📄 CONTROLES DE PAGINACIÓN
+                col_info, col_cant, col_pag = st.columns([3, 1.5, 1.5])
+                with col_info:
+                    st.markdown(f"#### 🔎 Encontradas: **{total_resultados}** muestras")
 
-                # Renderizado del bucle principal
-                for _, row in df_filtrado.iterrows():
+                with col_cant:
+                    muestras_por_pagina = st.selectbox(
+                        "Por página:",
+                        options=[10, 20, 50],
+                        index=0,
+                        key="tamano_pagina"
+                    )
+
+                # Resetear página a 1 si cambiaron los filtros o el tamaño
+                filtro_state_id = f"{tipo_sel}_{subtipo_sel}_{roca_sel}_{filtro_3d}_{filtro_geo}_{muestras_por_pagina}"
+                if st.session_state.get("ultimo_filtro_state") != filtro_state_id:
+                    st.session_state["ultimo_filtro_state"] = filtro_state_id
+                    st.session_state["paginador_cat"] = 1
+
+                total_paginas = max(1, (total_resultados - 1) // muestras_por_pagina + 1)
+
+                # Asegurar que el valor del paginador esté en rango
+                pagina_val = min(max(1, int(st.session_state.get("paginador_cat", 1))), total_paginas)
+
+                with col_pag:
+                    if total_paginas > 1:
+                        pagina_actual = st.number_input(
+                            f"Página (1-{total_paginas}):",
+                            min_value=1,
+                            max_value=total_paginas,
+                            value=pagina_val,
+                            step=1,
+                            key="paginador_cat"
+                        )
+                    else:
+                        pagina_actual = 1
+
+                # Calcular corte de muestras para la página actual
+                inicio_idx = (pagina_actual - 1) * muestras_por_pagina
+                fin_idx = min(inicio_idx + muestras_por_pagina, total_resultados)
+
+                if total_paginas > 1:
+                    st.caption(f"Mostrando muestras del **{inicio_idx + 1}** al **{fin_idx}** (Página **{pagina_actual}** de **{total_paginas}**)")
+
+                df_pagina = df_filtrado.iloc[inicio_idx:fin_idx]
+
+                # Renderizado de las muestras de la página actual
+                for _, row in df_pagina.iterrows():
                     renderizar_muestra_catalogo(row, context="cat")
+
+                # Pie de navegación inferior
+                if total_paginas > 1:
+                    st.markdown("---")
+                    st.markdown(
+                        f"<div style='text-align: center; color: gray; font-size: 0.9rem; margin-top: 10px; margin-bottom: 20px;'>"
+                        f"Página <b>{pagina_actual}</b> de <b>{total_paginas}</b> (Muestras {inicio_idx + 1}–{fin_idx} de {total_resultados})"
+                        f"</div>",
+                        unsafe_allow_html=True
+                    )
         else:
             # Mensaje amigable cuando la pantalla está limpia
             st.info("💡 Selecciona alguna opción o marca un filtro arriba para empezar a explorar las muestras.")
